@@ -10,10 +10,14 @@
 // the current house or only in the renovated house. No phase = both.
 // Any color can be a single value or { before: "...", after: "..." }.
 //
-// Walls run from `from` to `to`. Openings are placed by `offset` (feet from
-// the `from` end) and `width`. Doors default to 6.8 ft tall; windows default
-// to a 3 ft sill and 4 ft tall. `sides` paints each face separately:
-// "left"/"right" as if standing at `from` looking toward `to`.
+// x runs left to right as seen from the road; z runs from the front of the
+// house toward the back. Rooms: x, z = front-left corner, w = width, d = depth.
+// Each room's `walls` color paints the wall faces inside it; a wall's
+// `outside` color paints faces that are outdoors. Walls run from `from` to
+// `to`; openings are placed by `offset` (feet from the `from` end) and `width`.
+// Doors default to 6.8 ft tall; windows to a 3 ft sill and 4 ft tall.
+// `things` are boxes (x, z = corner; w, d, h = size; optional y) or, with
+// shape "cyl"/"sphere", centered at x, z with radius r.
 
 window.HOUSE = {
   name: "Sample House",
@@ -83,8 +87,7 @@ window.HOUSE = {
     { from: [22, 20], to: [22, 30], color: "#e4e9ec" },
   ],
 
-  // Simple box furniture / fixtures: x, z = corner; w, d = size; h = height.
-  furniture: [
+    things: [
     // Kitchen counters along the right wall, then a fridge
     { name: "Counter", x: 37.25, z: 0.25, w: 2.5, d: 12, h: 3,
       color: { before: "#7a5a3a", after: "#f2f0ea" } },

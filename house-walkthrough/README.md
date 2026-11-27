@@ -14,18 +14,18 @@ an internet connection the first time, to load the 3D library (three.js).
 
 | Key | Action |
 | --- | --- |
-| Mouse | Look around (after clicking **Start walking**) |
 | W A S D / arrows | Walk |
 | Shift | Walk faster |
-| T | Switch Current / After Renovation |
-| C | Show or hide ceilings |
-| Esc | Pause / show menu |
+| Drag / click | Look around (click locks the mouse; Esc unlocks) |
+| V | Bird's-eye view of the whole plan |
+| C | Show or hide ceilings and roof |
+| T | Switch Current / After Renovation (when the house has renovation items) |
 
 ## Files
 
 - `house.js`: **the house itself.** Rooms, walls, doors, windows, colors and
-  furniture, all in feet. Comments at the top explain the format. It holds
-  **sample data** until the real floor plan is entered.
+  furniture, all in feet. Comments at the top explain the format. This public
+  copy holds **sample data only**; the real house is kept privately.
 - `index.html`: the 3D engine and controls. It builds everything from
   `house.js`.
 
