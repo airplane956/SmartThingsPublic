@@ -1,0 +1,261 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>House Walkthrough</title>
+<style>
+  :root { --panel: rgba(20, 24, 28, 0.82); --text: #f3f1ec; --accent: #e0a458; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #111; color: var(--text);
+    font: 15px/1.4 system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }
+  canvas { display: block; }
+  #hud { position: fixed; top: 12px; left: 12px; padding: 8px 12px; border-radius: 8px;
+    background: var(--panel); pointer-events: none; }
+  #hud .phase { color: var(--accent); font-weight: 600; }
+  #crosshair { position: fixed; left: 50%; top: 50%; width: 6px; height: 6px; margin: -3px 0 0 -3px;
+    border-radius: 50%; background: rgba(255,255,255,0.7); pointer-events: none; }
+  #overlay { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+    background: rgba(0,0,0,0.45); }
+  #overlay.hidden { display: none; }
+  .card { background: var(--panel); padding: 24px 28px; border-radius: 12px; max-width: 420px; margin: 16px; }
+  .card h1 { margin: 0 0 6px; font-size: 22px; }
+  .card p { margin: 6px 0 14px; opacity: 0.85; }
+  .card kbd { background: #333; border-radius: 4px; padding: 1px 6px; font-family: inherit; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; }
+  button { font: inherit; border: 0; border-radius: 8px; padding: 9px 14px; cursor: pointer;
+    background: #3a4148; color: var(--text); }
+  button.primary { background: var(--accent); color: #1b1b1b; font-weight: 600; }
+  ul { margin: 0 0 16px; padding-left: 18px; }
+</style>
+</head>
+<body>
+<div id="hud"><span class="phase" id="phaseLabel"></span> · <span id="roomLabel"></span></div>
+<div id="crosshair"></div>
+<div id="overlay">
+  <div class="card">
+    <h1 id="title">House Walkthrough</h1>
+    <p>Click <b>Start walking</b>, then use the mouse to look around.</p>
+    <ul>
+      <li><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> or arrows: move · <kbd>Shift</kbd>: walk faster</li>
+      <li><kbd>T</kbd>: switch Current / After Renovation</li>
+      <li><kbd>C</kbd>: show or hide ceilings · <kbd>Esc</kbd>: pause</li>
+    </ul>
+    <div class="row">
+      <button class="primary" id="startBtn">Start walking</button>
+      <button id="phaseBtn"></button>
+      <button id="ceilBtn">Toggle ceilings</button>
+    </div>
+  </div>
+</div>
+
+<script src="house.js"></script>
+<script type="importmap">
+{ "imports": {
+  "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+} }
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { PointerLockControls } from 'three/addons/controls/PointerLockControls.js';
+
+const H = window.HOUSE;
+const EYE = 5.5, RADIUS = 0.9, SPEED = 7, RUN = 2;
+let phase = 'before';
+let showCeilings = H.showCeilings !== false;
+
+// ---------- scene ----------
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+document.body.prepend(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#bcd6ec');
+const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.1, 1000);
+
+scene.add(new THREE.HemisphereLight('#ffffff', '#8d7c6a', 1.6));
+const sun = new THREE.DirectionalLight('#fff4e0', 1.4);
+sun.position.set(30, 60, -25);
+scene.add(sun);
+
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(600, 600),
+  new THREE.MeshStandardMaterial({ color: '#7d9a5c', roughness: 1 }));
+ground.rotation.x = -Math.PI / 2;
+ground.position.y = -0.02;
+scene.add(ground);
+
+const house = new THREE.Group();
+scene.add(house);
+
+// ---------- helpers ----------
+const inPhase = o => !o.phase || o.phase === 'both' || o.phase === phase;
+const pick = v => (v && typeof v === 'object') ? (v[phase] ?? v.before ?? v.after) : v;
+const mats = new Map();
+function mat(color, opts = {}) {
+  const key = color + JSON.stringify(opts);
+  if (!mats.has(key)) mats.set(key, new THREE.MeshStandardMaterial({ color, roughness: 0.9, ...opts }));
+  return mats.get(key);
+}
+const glass = new THREE.MeshStandardMaterial({ color: '#a9cfe6', transparent: true, opacity: 0.25, roughness: 0.1 });
+
+let colliders = [];
+
+function buildWall(w) {
+  const [x1, z1] = w.from, [x2, z2] = w.to;
+  const dx = x2 - x1, dz = z2 - z1, L = Math.hypot(dx, dz);
+  const ux = dx / L, uz = dz / L, ang = -Math.atan2(dz, dx);
+  const h = w.height ?? H.wallHeight, t = w.thickness ?? H.wallThickness;
+  const base = pick(w.color) ?? H.defaultWallColor;
+  const right = mat(pick(w.sides?.right) ?? base), left = mat(pick(w.sides?.left) ?? base);
+  const edge = mat(base);
+  // BoxGeometry faces: +x, -x, +y, -y, +z (right side), -z (left side)
+  const faces = [edge, edge, edge, edge, right, left];
+
+  const piece = (s, e, y0, y1) => {
+    if (e - s < 0.01 || y1 - y0 < 0.01) return;
+    const m = new THREE.Mesh(new THREE.BoxGeometry(e - s, y1 - y0, t), faces);
+    const c = (s + e) / 2;
+    m.position.set(x1 + ux * c, (y0 + y1) / 2, z1 + uz * c);
+    m.rotation.y = ang;
+    house.add(m);
+    if (y0 < 1) colliders.push({ type: 'seg', ax: x1 + ux * s, az: z1 + uz * s, bx: x1 + ux * e, bz: z1 + uz * e, r: t / 2 });
+  };
+
+  const ops = (w.openings || []).filter(inPhase).sort((a, b) => a.offset - b.offset);
+  let cur = -t / 2; // extend ends so corners close up
+  for (const o of ops) {
+    const isWin = o.type === 'window';
+    const sill = o.sill ?? (isWin ? 3 : 0);
+    const top = Math.min(h, sill + (o.height ?? (isWin ? 4 : 6.8)));
+    piece(cur, o.offset, 0, h);
+    piece(o.offset, o.offset + o.width, 0, sill);
+    piece(o.offset, o.offset + o.width, top, h);
+    if (isWin) {
+      const g = new THREE.Mesh(new THREE.BoxGeometry(o.width, top - sill, 0.05), glass);
+      const c = o.offset + o.width / 2;
+      g.position.set(x1 + ux * c, (sill + top) / 2, z1 + uz * c);
+      g.rotation.y = ang;
+      house.add(g);
+    }
+    cur = o.offset + o.width;
+  }
+  piece(cur, L + t / 2, 0, h);
+}
+
+function build() {
+  for (const c of [...house.children]) { c.geometry?.dispose(); house.remove(c); }
+  colliders = [];
+
+  for (const r of H.rooms.filter(inPhase)) {
+    const f = new THREE.Mesh(new THREE.PlaneGeometry(r.w, r.d), mat(pick(r.floor) ?? '#999'));
+    f.rotation.x = -Math.PI / 2;
+    f.position.set(r.x + r.w / 2, 0, r.z + r.d / 2);
+    house.add(f);
+    if (showCeilings) {
+      const c = new THREE.Mesh(new THREE.PlaneGeometry(r.w, r.d), mat(pick(r.ceiling) ?? '#f7f6f2', { emissive: '#6e6a62' }));
+      c.rotation.x = Math.PI / 2;
+      c.position.set(r.x + r.w / 2, r.ceilingHeight ?? H.wallHeight, r.z + r.d / 2);
+      house.add(c);
+      const lamp = new THREE.PointLight('#fff1dc', 25, Math.max(r.w, r.d) * 1.6, 1.5);
+      lamp.position.set(r.x + r.w / 2, (r.ceilingHeight ?? H.wallHeight) - 0.8, r.z + r.d / 2);
+      house.add(lamp);
+    }
+  }
+
+  for (const w of H.walls.filter(inPhase)) buildWall(w);
+
+  for (const b of (H.furniture || []).filter(inPhase)) {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(b.w, b.h, b.d), mat(pick(b.color) ?? '#888'));
+    m.position.set(b.x + b.w / 2, (b.y ?? 0) + b.h / 2, b.z + b.d / 2);
+    house.add(m);
+    colliders.push({ type: 'box', x0: b.x, z0: b.z, x1: b.x + b.w, z1: b.z + b.d });
+  }
+  updateLabels();
+}
+
+// ---------- movement & collision ----------
+const controls = new PointerLockControls(camera, document.body);
+const keys = {};
+addEventListener('keydown', e => {
+  keys[e.code] = true;
+  if (e.code === 'KeyT') togglePhase();
+  if (e.code === 'KeyC') toggleCeilings();
+});
+addEventListener('keyup', e => { keys[e.code] = false; });
+
+function resolve(p) {
+  for (let iter = 0; iter < 3; iter++) {
+    for (const c of colliders) {
+      let cx, cz, minD;
+      if (c.type === 'seg') {
+        const vx = c.bx - c.ax, vz = c.bz - c.az;
+        const len2 = vx * vx + vz * vz || 1;
+        const k = Math.max(0, Math.min(1, ((p.x - c.ax) * vx + (p.z - c.az) * vz) / len2));
+        cx = c.ax + vx * k; cz = c.az + vz * k; minD = RADIUS + c.r;
+      } else {
+        cx = Math.max(c.x0, Math.min(c.x1, p.x)); cz = Math.max(c.z0, Math.min(c.z1, p.z)); minD = RADIUS;
+      }
+      const ox = p.x - cx, oz = p.z - cz, d = Math.hypot(ox, oz);
+      if (d < minD && d > 1e-6) { p.x = cx + ox / d * minD; p.z = cz + oz / d * minD; }
+    }
+  }
+}
+
+const fwd = new THREE.Vector3(), side = new THREE.Vector3();
+function update(dt) {
+  if (!controls.isLocked) return;
+  camera.getWorldDirection(fwd); fwd.y = 0; fwd.normalize();
+  side.crossVectors(fwd, camera.up);
+  let mx = 0, mz = 0;
+  const f = (keys.KeyW || keys.ArrowUp ? 1 : 0) - (keys.KeyS || keys.ArrowDown ? 1 : 0);
+  const s = (keys.KeyD || keys.ArrowRight ? 1 : 0) - (keys.KeyA || keys.ArrowLeft ? 1 : 0);
+  mx = fwd.x * f + side.x * s; mz = fwd.z * f + side.z * s;
+  const len = Math.hypot(mx, mz);
+  if (len > 0) {
+    const sp = SPEED * (keys.ShiftLeft || keys.ShiftRight ? RUN : 1) * dt / len;
+    camera.position.x += mx * sp; camera.position.z += mz * sp;
+    resolve(camera.position);
+    updateLabels();
+  }
+}
+
+// ---------- UI ----------
+const $ = id => document.getElementById(id);
+function updateLabels() {
+  $('phaseLabel').textContent = phase === 'before' ? 'Current house' : 'After renovation';
+  $('phaseBtn').textContent = phase === 'before' ? 'Show after renovation' : 'Show current house';
+  const p = camera.position;
+  const room = H.rooms.filter(inPhase).find(r => p.x >= r.x && p.x <= r.x + r.w && p.z >= r.z && p.z <= r.z + r.d);
+  $('roomLabel').textContent = room ? room.name : 'Outside';
+}
+function togglePhase() { phase = phase === 'before' ? 'after' : 'before'; build(); }
+function toggleCeilings() { showCeilings = !showCeilings; build(); }
+
+$('title').textContent = H.name + ' Walkthrough';
+$('startBtn').onclick = () => controls.lock();
+$('phaseBtn').onclick = togglePhase;
+$('ceilBtn').onclick = toggleCeilings;
+controls.addEventListener('lock', () => $('overlay').classList.add('hidden'));
+controls.addEventListener('unlock', () => $('overlay').classList.remove('hidden'));
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+// ---------- start ----------
+camera.position.set(H.start.x, EYE, H.start.z);
+camera.lookAt(H.start.lookAt[0], EYE, H.start.lookAt[1]);
+build();
+
+const clock = new THREE.Clock();
+renderer.setAnimationLoop(() => {
+  update(Math.min(clock.getDelta(), 0.1));
+  renderer.render(scene, camera);
+});
+window.__walk = { camera, setPhase: p => { phase = p; build(); }, build };
+</script>
+</body>
+</html>
